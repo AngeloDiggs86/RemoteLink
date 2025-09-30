@@ -7,6 +7,9 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Linq;
+using System.Net.Sockets;
+using System.Net;
+using System.Runtime.InteropServices.ComTypes;
 using System.Runtime.Serialization.Formatters.Binary;
 using System.Text;
 using System.Threading;
@@ -14,11 +17,12 @@ using System.Threading.Tasks;
 using System.Windows.Forms;
 using static RemoteLink.Debug.Logger;
 using static System.Windows.Forms.VisualStyles.VisualStyleElement.ProgressBar;
-
+using System.Drawing.Imaging;
+using RemoteLink.WinAPI;
 
 namespace RemoteLink.helpers
 {
-    public class FilePackage
+    public class FilePackage // Might be temporary
     {
         public string FileName { get; set; }
         public byte[] Content { get; set; }
@@ -41,12 +45,12 @@ namespace RemoteLink.helpers
             }
         }
 
-        public static void SetClipboard(byte[] clipboardData) 
+        public static void SetClipboard(byte[] clipboardData)
         {
             int format = clipboardData[0];
 
-            switch (format) 
-            { 
+            switch (format)
+            {
                 case 0:
                     SetText(clipboardData);
                     break;
@@ -54,8 +58,7 @@ namespace RemoteLink.helpers
                     SetImage(clipboardData);
                     break;
                 case 2:
-                    FileHandler.BeginFileTransfer();
-                    //SetFilesDropList(clipboardData);
+
                     break;
             }
         }
@@ -130,90 +133,6 @@ namespace RemoteLink.helpers
             });
         }
 
-
-        // Get clipboard files
-        public static List<string> GetFileDropList() // Depricated
-        {
-            List<string> filePaths = new List<string>();
-            ExecuteOnSTAThread(() =>
-            {
-                var fileDropList = Clipboard.GetFileDropList();
-                foreach (string file in fileDropList)
-                {
-                    filePaths.Add(file);
-                }
-            });
-            return filePaths;
-        }
-
-        private static void SetFilesDropList(byte[] filePackageBytes) // Depricated 
-        {
-            ExecuteOnSTAThread(() =>
-            {
-                try
-                {
-                    byte[] trimmedFilePackageBytes = filePackageBytes.Skip(1).ToArray();
-                    List<FilePackage> filePackages = FileHandler.DeserializeFolderStructure(trimmedFilePackageBytes);
-                    Logger.Log("Hello");
-
-                    int dirCount = 0;
-
-                    if (filePackages.Count > 0)
-                    {
-                        string tempRoot = Path.Combine(Path.GetTempPath(), "RemoteLinkExtract");
-
-                        Logger.Log($"Processing: {filePackages.Count}");
-
-                        if (Directory.Exists(tempRoot))
-                            Directory.Delete(tempRoot, true);
-
-                        Directory.CreateDirectory(tempRoot);
-
-                        var fileDropList = new System.Collections.Specialized.StringCollection();
-
-                        foreach (var package in filePackages)
-                        {
-                            Logger.Log($"Processing: {package.FileName}");
-                            string relativePath = package.FileName.TrimStart('/', '\\');
-                            Logger.Log($"Relative Path: {relativePath}");
-                            string fullPath = Path.Combine(tempRoot, relativePath);
-                            Logger.Log($"Full Path: {fullPath}");
-                            bool isDirectory = package.Content == null || package.Content.Length == 0;
-
-                            if (isDirectory)
-                            {
-                                Directory.CreateDirectory(fullPath);
-                                Logger.Log($"Created: {fullPath}");
-                                // Optional dummy to make it non-empty
-                                File.WriteAllText(Path.Combine(fullPath, ".placeholder"), "dummy");
-                            }
-                            else
-                            {
-                                string parentDir = Path.GetDirectoryName(fullPath);
-                                if (!Directory.Exists(parentDir))
-                                    Directory.CreateDirectory(parentDir);
-
-                                File.WriteAllBytes(fullPath, package.Content);
-                            }
-                        }
-
-                        // Add only the top-level folder to clipboard drop list
-                        string rootFolderName = filePackages[0].FileName.Split('/')[0];
-                        string fullRootPath = Path.Combine(tempRoot, rootFolderName);
-                        if (Directory.Exists(fullRootPath))
-                        {
-                            fileDropList.Add(fullRootPath);
-                            Clipboard.SetFileDropList(fileDropList);
-                        }
-                    }
-                }
-                catch (Exception ex)
-                {
-                    Logger.LogError($"Error setting clipboard files: {ex.Message}");
-                }
-            });
-        }
-
         // Check if clipboard contains text
         public static bool ContainsText()
         {
@@ -246,16 +165,16 @@ namespace RemoteLink.helpers
         }
     }
 
-    public static class RLPClient
+    public static class RLPClient // Maybe used once multiple protocals are implemented
     {
         public static void UseFTP()
         {
 
         }
 
-        public static void UseTCP() 
-        { 
-        
+        public static void UseTCP()
+        {
+
         }
 
         public static void UseUDP()
@@ -264,9 +183,8 @@ namespace RemoteLink.helpers
         }
     }
 
-    public static class FileHandler 
+    public static class FileHandler // Maybe Depricated
     {
-        private static string tempRoot;
         public enum TransferStatus
         {
             Idle,
@@ -276,314 +194,422 @@ namespace RemoteLink.helpers
         }
 
         public static TransferStatus Status { get; private set; }
+    }
 
-        public static void BeginFileTransfer() // Depricated 
+    public static class EventHelpers // Should be put into the RemoteLinkHelpers
+    {
+        // This method gets called when a new frame arrives.
+        public static byte[] EventScheduler() // This function might need to be optimized since it is looping
         {
-            tempRoot = Path.Combine(Path.GetTempPath(), "RemoteLinkExtract");
+            List<byte> eventDataList = new List<byte>(); // Collect all events
+            // Process all input events for this frame
+            while (EventQueue.Instance.QueueSize() > 0)
+            {
+                IEvent _event = EventQueue.Instance.DequeueNextEvent();
 
-            if (Directory.Exists(tempRoot))
-                Directory.Delete(tempRoot, true);
-            Directory.CreateDirectory(tempRoot);
+                if (_event != null)
+                {
+                    byte[] serializedEvent = EventSerializer(_event);
+                    eventDataList.AddRange(serializedEvent); // Store each event
+                    return eventDataList.ToArray(); // Convert list to array
+                }
+            }
+            return eventDataList.ToArray(); // Should change to eventDataList.ToArray();
         }
 
-        public static void FileStreamRoutine(ClipboardEvent clipboardEvent) // Depricated
+        public static void EventDeserializer()
         {
-            if (clipboardEvent.Formats != ClipboardFormats.FileDropList || clipboardEvent.FilePaths == null || clipboardEvent.FilePaths.Count == 0)
+            try
             {
-                Logger.Log("Invalid clipboard event or no file paths provided.", LogLevel.ERROR);
-                return;
-            }
+                RLNetwork.stream = RLNetwork.server.tcp.GetStream(); // Use existing stream
 
-            Thread FStreamThread = new Thread(() =>
+                while (RLNetwork.server.tcp.Connected && !RLNetwork.server.serverToken.IsCancellationRequested)
+                {
+                    try
+                    {
+                        Packet packet = Packet.DeserializePacket(RLNetwork.stream);
+
+                        byte[] payload = packet.Payload; // Temporary
+
+                        byte eventType = payload[0]; // Extract event type from payload
+                        int x = 0;
+                        int y = 0;
+                        int scrollAmount = 0;
+                        int keyCode = 0;
+                        int button = 0; // Needs to be changed to an array
+                        bool isRightClick;
+                        // Handle the event based on the event type
+                        switch (eventType)
+                        {
+                            case 0:
+                                Logger.Log($"Client {RLNetwork.server.tcp} disconnected.");
+                                RLNetwork.server.tcp?.Close();
+                                break;
+                            case 1: // Mouse Move
+                                x = BitConverter.ToUInt16(payload, 1); // Read X from payload
+                                y = BitConverter.ToUInt16(payload, 5); // Read Y from payload 
+                                WindowsAPI.SetCursorPosition(x, y);
+                                break;
+
+                            case 2: // Mouse Down
+                                button = payload[1]; // Read button byte
+                                x = BitConverter.ToUInt16(payload, 1); // Read X from payload
+                                y = BitConverter.ToUInt16(payload, 5); // Read Y from payload 
+                                isRightClick = (button == 1);
+
+                                WindowsAPI.SendMouseButtonDown(x, y, isRightClick); // This function is being replaced with Mouse Button Down and Up event handlers 
+                                break;
+                            case 3: // Mouse Up
+                                button = payload[1]; // Read button byte
+                                x = BitConverter.ToUInt16(payload, 1); // Read X from payload
+                                y = BitConverter.ToUInt16(payload, 5); // Read Y from payload 
+                                isRightClick = (button == 1);
+
+                                WindowsAPI.SendMouseButtonUp(x, y, isRightClick);
+                                break;
+                            case 4: // Mouse scroll
+                                scrollAmount = BitConverter.ToInt16(payload, 1); // Read scroll amount from payload (16-bit value) 
+                                WindowsAPI.SendMouseScroll(scrollAmount); // Call method to simulate scroll
+                                break;
+                            case 5: // Key Press
+                                keyCode = BitConverter.ToInt32(payload, 1); // Extract the key code from the payload
+                                WindowsAPI.SendKeyPress((ushort)keyCode); // Send the key event
+                                break;
+                            case 6: // Key Released
+                                keyCode = BitConverter.ToInt32(payload, 1); // Extract the key code from the payload
+                                WindowsAPI.SendKeyRelease((ushort)keyCode); // Send the release event
+                                break;
+                            case 7:
+                                // Get the clipboard data from the packet payload
+                                //int format = BitConverter.ToUInt16(payload, 1);
+                                byte[] clipboardData = new byte[payload.Length - 1];
+                                Array.Copy(payload, 1, clipboardData, 0, clipboardData.Length);
+                                ClipboardMonitor.SetClipboard(clipboardData);
+                                break;
+
+                                // Add other cases for additional events here
+                        }
+                    }
+                    catch (IOException ex)
+                    {
+                        Logger.LogError($"Error reading event data: {ex.Message}");
+                        break;
+                    }
+                }
+            }
+            catch (Exception ex)
             {
+                Logger.LogError($"Error processing event: {ex.Message}");
+            }
+        }
+
+        public static byte[] EventSerializer(IEvent inputEvent)
+        {
+            using (MemoryStream ms = new MemoryStream())
+            using (BinaryWriter writer = new BinaryWriter(ms))
+            {
+                // Event Type (1 byte)
+                byte eventType = GetEventType(inputEvent);
+                writer.Write(eventType);
+
+                switch (inputEvent)
+                {
+                    case DisconnectEvent disconnectEvent:
+                        writer.Write((byte)disconnectEvent.Reason);
+                        break;
+
+                    case MouseMovedEvent mouseMoveEvent:
+                        writer.Write(mouseMoveEvent.Coordinates.X);
+                        writer.Write(mouseMoveEvent.Coordinates.Y);
+                        break;
+
+                    case MouseButtonPressedEvent mousePressedEvent:
+                        writer.Write((byte)mousePressedEvent.Button);
+                        writer.Write(mousePressedEvent.Coordinates.X);
+                        writer.Write(mousePressedEvent.Coordinates.Y);
+                        break;
+                    case MouseButtonReleasedEvent mouseReleasedEvent:
+                        writer.Write((byte)mouseReleasedEvent.Button);
+                        writer.Write(mouseReleasedEvent.Coordinates.X);
+                        writer.Write(mouseReleasedEvent.Coordinates.Y);
+                        break;
+
+                    case MouseScrolledEvent mouseScrollEvent:
+                        writer.Write(mouseScrollEvent.ScrollAmount);
+                        break;
+
+                    case KeyPressedEvent keyEvent:
+                        writer.Write((int)keyEvent.Key);
+                        break;
+
+                    case KeyReleasedEvent keyReleasedEvent:
+                        writer.Write((int)keyReleasedEvent.Key);
+                        break;
+                    case ClipboardEvent clipboardEvent:
+                        // To be replaced with the FileTranferP2P Repo
+                        break;
+                }
+
+                return ms.ToArray();
+            }
+        }
+        public enum EventType : byte
+        {
+            Disconnect = 0,
+            MouseMove = 1,
+            MouseButtonPressed = 2,
+            MouseButtonReleased = 3,
+            MouseScrolled = 4,
+            KeyPressed = 5,
+            KeyReleased = 6,
+            Clipboard = 7
+        }
+
+        private static byte GetEventType(IEvent inputEvent)
+        {
+            switch (inputEvent)
+            {
+                case DisconnectEvent disconnectEvent:
+                    return (byte)EventType.Disconnect;
+                case MouseMovedEvent mouseMovedEvent:
+                    return (byte)EventType.MouseMove;
+                case MouseButtonPressedEvent mouseButtonPressedEvent:
+                    return (byte)EventType.MouseButtonPressed;
+                case MouseButtonReleasedEvent mouseButtonReleasedEvent:
+                    return (byte)EventType.MouseButtonReleased;
+                case MouseScrolledEvent mouseScrolledEvent:
+                    return (byte)EventType.MouseScrolled;
+                case KeyPressedEvent keyEvent:
+                    return (byte)EventType.KeyPressed;
+                case KeyReleasedEvent keyReleasedEvent:
+                    return (byte)EventType.KeyReleased;
+                case ClipboardEvent clipboardEvent:
+                    return (byte)EventType.Clipboard;
+                default: return 0;
+            }
+        }
+        public static void MouseMoveEventHandler(byte[] eventData) //This algorithm does not work for different resolutions
+        {
+            if (eventData.Length > 0 && eventData[0] == 1) // Mouse Move Event
+            {
+                uint originalX = BitConverter.ToUInt32(eventData, 1);
+                uint originalY = BitConverter.ToUInt32(eventData, 5);
+
+                // Scale mouse coordinates from client resolution to host resolution
+                int scaledX = ((int)originalX * RLNetwork.client.serverScrWidth) / RLNetwork.client.screenWidth;
+                int scaledY = ((int)originalY * RLNetwork.client.serverScrHeight) / RLNetwork.client.screenHeight;
+
+                // Update eventData with scaled values
+                Array.Copy(BitConverter.GetBytes(scaledX), 0, eventData, 1, 2);
+                Array.Copy(BitConverter.GetBytes(scaledY), 0, eventData, 5, 2);
+            }
+            Packet packet = new Packet(PacketType.EventData, eventData);
+            packet.SendPacket();
+        }
+
+        public static async Task EventLoop()
+        {
+            try
+            {
+                while (RLNetwork.client != null && RLNetwork.client.tcp.Connected && !RLNetwork.client.clientToken.IsCancellationRequested)
+                {
+                    var eventData = EventScheduler();
+                    SendEvent(eventData);
+                    await Task.Delay(10); // Reduce CPU usage
+                }
+            }
+            catch (Exception ex)
+            {
+                Logger.LogError($"EventLoop Error: {ex.Message}");
+            }
+            Logger.Log("Event Loop stopped.");
+        }
+
+        public static void SendEvent(byte[] eventData)
+        {
+            Packet packet = new Packet(PacketType.EventData, eventData);
+            packet.SendPacket();
+
+        }
+    }
+
+    public static class Helpers
+    {
+        public static void SendRequest(out bool connect, Client client)
+        {
+            int maxRetries = 5; // Number of retries before giving up
+            int retryDelay = 2000; // Delay between retries (in milliseconds)
+            int retryCount = 0;
+            Logger.Log("Connecting...");
+            connect = false; // Ensure connect is false initially
+
+            while (retryCount < maxRetries)
+            {
+                // Check if the cancellation token has been triggered (i.e., form is closing)
+                if (client.clientToken.IsCancellationRequested)
+                {
+                    MessageBox.Show("Connection attempt canceled by user.");
+                    Logger.Log("Connection attempt canceled by user.");
+                    break; // Exit retry loop and stop connection attempt
+                }
+
                 try
                 {
-                    Logger.Log("Starting file transfer...", LogLevel.INFO);
+                    // Attempt to connect with a timeout
+                    client.tcp = new TcpClient();
 
-                    foreach (var chunk in SerializeFolderStructure(clipboardEvent.FilePaths))
+                    var connectTask = client.tcp.ConnectAsync(client.IpAddress, client.Port);
+                    bool connected = connectTask.Wait(TimeSpan.FromMilliseconds(5000)); // 5-second timeout
+
+                    if (!connected)
                     {
-                        //RLNetwork.client.SendEvent(chunk); // Replace with actual network send method
-                        //Thread.Sleep(1); // Optional: slight delay between sends if needed
+                        throw new TimeoutException("Connection attempt timed out.");
                     }
 
-                    Logger.Log("File transfer completed.", LogLevel.INFO);
+                    // If the connection is successful, proceed to get the stream
+                    RLNetwork.stream = client.tcp.GetStream();
+
+                    // You may want to add additional checks to ensure the connection is stable
+                    connect = true;
+                    Logger.Log("Connected successfully.");
+                    return; // Successfully connected, exit retry loop
+                }
+                catch (TimeoutException ex)
+                {
+                    retryCount++;
+                    Logger.LogWarning($"Timeout: {ex.Message}. Retrying in {retryDelay / 1000} seconds...");
+                    MessageBox.Show($"Connection attempt timed out. Retrying in {retryDelay / 1000} seconds...");
+                    Task.Delay(retryDelay).Wait(); // Wait asynchronously for the retry delay
+                }
+                catch (SocketException ex)
+                {
+                    retryCount++;
+                    Logger.LogWarning($"SocketException: {ex.Message}. Retrying in {retryDelay / 1000} seconds...");
+                    MessageBox.Show($"Client Connection Failed: {ex.Message}. Retrying in {retryDelay / 1000} seconds...");
+                    Task.Delay(retryDelay).Wait(); // Wait asynchronously for the retry delay
                 }
                 catch (Exception ex)
                 {
-                    Logger.Log("FileStreamRoutine failed: " + ex.Message, LogLevel.ERROR);
+                    // Log any other errors
+                    retryCount++;
+                    Logger.LogError($"Client Error: {ex.Message}. Retrying in {retryDelay / 1000} seconds...");
+                    MessageBox.Show($"Client Error: {ex.Message}. Retrying in {retryDelay / 1000} seconds...");
+                    Task.Delay(retryDelay).Wait(); // Wait asynchronously for the retry delay
                 }
-            });
+            }
 
-            FStreamThread.IsBackground = true;
-            FStreamThread.Start();
+            // Cleanup in case of failure
+            if (retryCount >= maxRetries)
+            {
+                Logger.LogError("Max retries reached. Connection failed.");
+            }
+            client.Dispose();
         }
 
+        public static void ReceiveFrame(NetworkStream stream)
+        {
+            // Receive the screen resolution (width and height) first
+            byte[] resolutionInfo = new byte[8]; // 4 bytes for width and 4 bytes for height
+            int bytesRead = stream.Read(resolutionInfo, 0, resolutionInfo.Length);
+            if (bytesRead == 0) throw new Exception("Server closed the connection.");
+
+            RLNetwork.client.serverScrWidth = BitConverter.ToInt32(resolutionInfo, 0);
+            RLNetwork.client.serverScrHeight = BitConverter.ToInt32(resolutionInfo, 4);
+
+            // Receive image size
+            byte[] sizeInfo = new byte[4];
+            bytesRead = stream.Read(sizeInfo, 0, sizeInfo.Length);
+            int dataSize = BitConverter.ToInt32(sizeInfo, 0);
+
+            // Receive image data
+            byte[] imageData = new byte[dataSize];
+            bytesRead = 0;
+            while (bytesRead < dataSize)
+            {
+                int read = stream.Read(imageData, bytesRead, dataSize - bytesRead);
+                if (read == 0) throw new Exception("Connection lost while receiving data.");
+                bytesRead += read;
+            }
+
+            if (bytesRead == dataSize)
+            {
+                using (MemoryStream ms = new MemoryStream(imageData))
+                {
+                    Bitmap receivedImage = new Bitmap(ms);
+                    // Set the received image on the viewport
+                    RLNetwork.client.viewport.SetImage(receivedImage);
+                }
+            }
+        }
+
+        public static void SendFrame(TcpClient _client, CancellationToken token) // External API
+        {
+            try
+            {
+                RLNetwork.stream = _client.GetStream();
+                while (_client.Connected && !token.IsCancellationRequested)
+                {
+                    Bitmap screenshot = CaptureScreen();
+                    byte[] imageData = ImageToByteArray(screenshot);
+
+                    // Send the screen resolution (width and height) first
+                    int screenWidth = screenshot.Width;
+                    int screenHeight = screenshot.Height;
+                    byte[] resolutionInfo = new byte[8]; // 4 bytes for width and 4 bytes for height
+                    BitConverter.GetBytes(screenWidth).CopyTo(resolutionInfo, 0);
+                    BitConverter.GetBytes(screenHeight).CopyTo(resolutionInfo, 4);
+                    RLNetwork.stream.Write(resolutionInfo, 0, resolutionInfo.Length);
+
+                    // Send image size first
+                    byte[] sizeInfo = BitConverter.GetBytes(imageData.Length);
+                    RLNetwork.stream.Write(sizeInfo, 0, sizeInfo.Length);
+
+                    // Send image data
+                    RLNetwork.stream.Write(imageData, 0, imageData.Length);
+                    RLNetwork.stream.Flush();
+                    Thread.Sleep(100); // Reduce server load
+                }
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("Error: " + ex.Message);
+            }
+            finally
+            {
+                _client.Close();
+            }
+        }
+
+        public static int GetScreenWidth()
+        {
+            return WindowsAPI.GetScreenWidth();
+        } // May switch to private
+
+        public static int GetScreenHeight() {
+            return WindowsAPI.GetScreenHeight();
+        } // May switch to private
+
+        private static Bitmap CaptureScreen() // External API temporary will be in RemoteLink.Services namespace
+        {
+            Bitmap bmp = new Bitmap(GetScreenWidth(), GetScreenHeight());
+            using (Graphics g = Graphics.FromImage(bmp))
+            {
+                g.CopyFromScreen(0, 0, 0, 0, bmp.Size);
+            }
+            return bmp;
+        }
        
-        public static IEnumerable<byte[]> SerializeFolderStructure(List<string> paths, int chunkSize = 1024 * 1024) // Depricated
+
+        // Convert Bitmap to byte array
+        private static byte[] ImageToByteArray(Bitmap bmp) // External API
         {
-            int count = 0;
-            List<FilePackage> packages = new List<FilePackage>();
-            MakeFilePackage(ref packages, paths);
-
-            foreach (var filePackage in packages)
+            using (MemoryStream ms = new MemoryStream())
             {
-                // Step 1: Filename packet: [0x07][0x02][length][filename]
-                byte[] fileNameBytes = Encoding.UTF8.GetBytes(filePackage.FileName);
-                byte[] fileNamePacket = new byte[2 + 4 + fileNameBytes.Length];
-                fileNamePacket[0] = 0x07;
-                fileNamePacket[1] = 0x02;
-                Array.Copy(BitConverter.GetBytes(fileNameBytes.Length), 0, fileNamePacket, 2, 4);
-                Array.Copy(fileNameBytes, 0, fileNamePacket, 6, fileNameBytes.Length);
-                yield return fileNamePacket;
-                
-                if (filePackage.Content.Length == 0)
-                {
-                    Logger.Log("Detected directory, skipping chunk data.");
-                    continue;
-                }
-
-                // Step 2: Split file content into chunks
-                List<byte[]> chunks = GetFileChunks(filePackage.Content, chunkSize);
-                int numberOfChunks = chunks.Count;
-                Logger.Log(numberOfChunks);
-                // Step 3: Send number of chunks: [0x07][0x02][4-byte chunk count]
-                byte[] chunkCountPacket = new byte[2 + 4];
-                chunkCountPacket[0] = 0x07;
-                chunkCountPacket[1] = 0x02;
-                Array.Copy(BitConverter.GetBytes(numberOfChunks), 0, chunkCountPacket, 2, 4);
-                yield return chunkCountPacket;
-
-                // Step 4: Send each chunk: [0x07][0x02][length][chunkData]
-                foreach (var chunk in chunks)
-                {
-                    //Logger.Log("Count: " + count++);
-                    byte[] chunkPacket = new byte[2 + 4 + chunk.Length];
-                    chunkPacket[0] = 0x07;
-                    chunkPacket[1] = 0x02;
-                    Array.Copy(BitConverter.GetBytes(chunk.Length), 0, chunkPacket, 2, 4);
-                    Array.Copy(chunk, 0, chunkPacket, 6, chunk.Length);
-
-                    yield return chunkPacket;
-                }
+                bmp.Save(ms, ImageFormat.Jpeg); // Use JPEG for compression
+                return ms.ToArray();
             }
         }
 
-        private static List<byte[]> GetFileChunks(byte[] fileContent, int chunkSize) // Depricated
-        {
-            List<byte[]> chunks = new List<byte[]>();
-
-            int totalChunks = (int)Math.Ceiling((double)fileContent.Length / chunkSize);
-
-            for (int i = 0; i < totalChunks; i++)
-            {
-                byte[] chunk = fileContent.Skip(i * chunkSize).Take(chunkSize).ToArray();
-                chunks.Add(chunk);
-            }
-
-            return chunks;
-        }
-
-        public static List<FilePackage> DeserializeFolderStructure(byte[] data) // Depricated
-        {
-            List<FilePackage> filePackages = new List<FilePackage>();
-
-            using (MemoryStream ms = new MemoryStream(data))
-            using (BinaryReader reader = new BinaryReader(ms))
-            {
-                while (reader.BaseStream.Position < reader.BaseStream.Length)
-                {
-                    // [length][filename]
-                    int fileNameLength = reader.ReadInt32();
-                    byte[] fileNameBytes = reader.ReadBytes(fileNameLength);
-                    string fileName = Encoding.UTF8.GetString(fileNameBytes);
-
-                    // Detect if this is a directory (ends with slash)
-                    if (fileName.EndsWith("/") || fileName.EndsWith("\\"))
-                    {
-                        Logger.Log("Detected directory, skipping chunk read.");
-                        filePackages.Add(new FilePackage
-                        {
-                            FileName = fileName,
-                            Content = null // Or Array.Empty<byte>() if preferred
-                        });
-
-                        continue;
-                    }
-
-                    // Otherwise it's a file, so read its chunk data
-                    int numberOfChunks = reader.ReadInt32();
-                    Logger.Log("Chunk count: " + numberOfChunks);
-                    List<byte> fileContent = new List<byte>();
-
-                    for (int i = 0; i < numberOfChunks; i++)
-                    {
-                        int chunkLength = reader.ReadInt32();
-                        byte[] chunkData = reader.ReadBytes(chunkLength);
-                        fileContent.AddRange(chunkData);
-                    }
-
-                    filePackages.Add(new FilePackage
-                    {
-                        FileName = fileName,
-                        Content = fileContent.ToArray()
-                    });
-                }
-            }
-
-            return filePackages;
-        }
-
-
-
-        /*public static List<FilePackage> DeserializeFolderStructure(byte[] data)
-        {
-            List<FilePackage> filePackages = new List<FilePackage>();
-
-            using (MemoryStream ms = new MemoryStream(data))
-            using (BinaryReader reader = new BinaryReader(ms))
-            {
-                // Start reading the stream from the correct position
-                reader.BaseStream.Seek(1, SeekOrigin.Begin);
-
-                while (reader.BaseStream.Position < reader.BaseStream.Length)
-                {
-                    // Read the file name length
-                    int fileNameLength = reader.ReadInt32();
-                    byte[] fileNameBytes = reader.ReadBytes(fileNameLength);
-                    string fileName = Encoding.UTF8.GetString(fileNameBytes);
-
-                    // Read the number of chunks
-                    int numberOfChunks = reader.ReadInt32();
-
-                    // Collect all the chunks for this file
-                    List<byte> fileContent = new List<byte>();
-
-                    for (int i = 0; i < numberOfChunks; i++)
-                    {
-                        // Read the chunk length
-                        int chunkLength = reader.ReadInt32();
-
-                        // Read the chunk data
-                        byte[] chunkData = reader.ReadBytes(chunkLength);
-
-                        // Add the chunk data to the full file content
-                        fileContent.AddRange(chunkData);
-                    }
-
-                    // Add the deserialized file package (after all chunks are collected)
-                    filePackages.Add(new FilePackage
-                    {
-                        FileName = fileName,
-                        Content = fileContent.ToArray()
-                    });
-                }
-            }
-
-            return filePackages;
-        }*/
-
-        /*public static List<FilePackage> DeserializeFolderStructure(byte[] data)
-        {
-            List<FilePackage> filePackages = new List<FilePackage>();
-
-            using (MemoryStream ms = new MemoryStream(data))
-            using (BinaryReader reader = new BinaryReader(ms))
-            {
-                reader.BaseStream.Seek(1, SeekOrigin.Begin);
-                while (reader.BaseStream.Position < reader.BaseStream.Length)
-                {
-                    int fileNameLength = reader.ReadInt32();
-                    byte[] fileNameBytes = reader.ReadBytes(fileNameLength);
-                    string fileName = Encoding.UTF8.GetString(fileNameBytes);
-
-                    int fileContentLength = reader.ReadInt32();
-                    byte[] fileContentBytes = reader.ReadBytes(fileContentLength);
-
-                    filePackages.Add(new FilePackage
-                    {
-                        FileName = fileName,
-                        Content = fileContentBytes
-                    });
-                }
-            }
-
-            return filePackages;
-        }*/
-
-        public static void MakeFilePackage(ref List<FilePackage> packages, List<string> paths) // Depricated
-        {
-            foreach (var rootPath in paths)
-            {
-                string rootFolderName = new DirectoryInfo(rootPath).Name;
-
-                if (Directory.Exists(rootPath))
-                {
-                    // Step 1: Add the root directory itself
-                    packages.Add(new FilePackage
-                    {
-                        FileName = rootFolderName + '/',
-                        Content = new byte[0]
-                    });
-
-                    // Step 2: Add all directories (including empty ones)
-                    foreach (var dir in Directory.GetDirectories(rootPath, "*", SearchOption.AllDirectories))
-                    {
-                        string relativeDir = Path.Combine(
-                            rootFolderName,
-                            GetRelativePath(rootPath, dir)
-                        ).Replace("\\", "/");
-
-                        packages.Add(new FilePackage
-                        {
-                            FileName = relativeDir + '/', // Mark folder
-                            Content = new byte[0]
-                        });
-                    }
-
-                    // Step 3: Add all files
-                    foreach (var file in Directory.GetFiles(rootPath, "*", SearchOption.AllDirectories))
-                    {
-                        string relativeFilePath = Path.Combine(
-                            rootFolderName,
-                            GetRelativePath(rootPath, file)
-                        ).Replace("\\", "/");
-
-                        byte[] content = File.ReadAllBytes(file);
-
-                        packages.Add(new FilePackage
-                        {
-                            FileName = relativeFilePath,
-                            Content = content
-                        });
-                    }
-                }
-                else if (File.Exists(rootPath))
-                {
-                    string relativeFilePath = rootFolderName;
-                    byte[] content = File.ReadAllBytes(rootPath);
-
-                    packages.Add(new FilePackage
-                    {
-                        FileName = relativeFilePath,
-                        Content = content
-                    });
-                }
-            }
-        }
-
-        private static string GetRelativePath(string rootPath, string fullPath) // Depricated
-        {
-            // Normalize paths to use forward slashes
-            rootPath = rootPath.Replace("\\", "/");
-            fullPath = fullPath.Replace("\\", "/");
-
-            Uri rootUri = new Uri(rootPath.EndsWith("/") ? rootPath : rootPath + "/");
-            Uri fullUri = new Uri(fullPath);
-
-            Uri relativeUri = rootUri.MakeRelativeUri(fullUri);
-
-            // Return the relative path with forward slashes
-            return Uri.UnescapeDataString(relativeUri.ToString());
-        }
     }
 }
+

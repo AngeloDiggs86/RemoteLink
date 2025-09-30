@@ -13,6 +13,7 @@ using System.IO;
 using System.Drawing.Imaging;
 using RemoteLink.helpers;
 using static System.Windows.Forms.VisualStyles.VisualStyleElement.ProgressBar;
+using RemoteLink.Network;
 
 namespace RemoteLink.Events
 {
@@ -151,64 +152,15 @@ namespace RemoteLink.Events
             Formats = ClipboardFormats.Image;
         }
 
-        // Constructor for file paths
-        public ClipboardEvent(List<String> filePaths)
+        // Constructor for file(s)
+        public ClipboardEvent(List<string> filePaths)
         {
             Text = null;
             ClipboardImage = null;
             FilePaths = filePaths;
             Formats = ClipboardFormats.FileDropList;
         }
-
-        // Extracts data into a byte array based on the format
-        public byte[] ExtractFormat(ClipboardFormats format)
-        {
-            switch (format)
-            {
-                case ClipboardFormats.Text:
-                    if (!string.IsNullOrEmpty(Text))
-                    {
-                        return Encoding.UTF8.GetBytes(Text);
-                    }
-                    throw new InvalidOperationException("No text to extract.");
-
-                case ClipboardFormats.Image:
-                    if (ClipboardImage != null)
-                    {
-                        using (MemoryStream ms = new MemoryStream())
-                        {
-                            // Try to detect the image format
-                            ImageFormat imageFormat = ImageFormat.Png; // Default format
-
-                            if (ClipboardImage.RawFormat.Equals(ImageFormat.Jpeg))
-                            {
-                                imageFormat = ImageFormat.Jpeg;
-                            }
-                            else if (ClipboardImage.RawFormat.Equals(ImageFormat.Gif))
-                            {
-                                imageFormat = ImageFormat.Gif;
-                            }
-                            else if (ClipboardImage.RawFormat.Equals(ImageFormat.Tiff))
-                            {
-                                imageFormat = ImageFormat.Tiff;
-                            }
-
-                            // Save image to memory stream in the detected format
-                            ClipboardImage.Save(ms, imageFormat);
-                            return ms.ToArray();
-                        }
-                    }
-                    throw new InvalidOperationException("No image to extract.");
-
-                default:
-                    throw new ArgumentOutOfRangeException($"Unsupported format: {format}");
-            }
-        }
-
-
-  
     }
-
     public class EventQueue
     {
         private static readonly EventQueue _instance = new EventQueue(); // Singleton instance
@@ -250,129 +202,4 @@ namespace RemoteLink.Events
         }
     }
 
-    public class EventProcessor
-    {
-        private static readonly EventProcessor _instance = new EventProcessor();
-        public static EventProcessor Instance => _instance;
-
-        // This method gets called when a new frame arrives.
-        public byte[] EventScheduler() // This function might need to be optimized since it is looping
-        {
-            List<byte> eventDataList = new List<byte>(); // Collect all events
-            // Process all input events for this frame
-            while (EventQueue.Instance.QueueSize() > 0)
-            {
-                IEvent _event = EventQueue.Instance.DequeueNextEvent();
-               
-                if (_event != null)
-                {
-                    byte[] serializedEvent = EventSerializer(_event);
-                    eventDataList.AddRange(serializedEvent); // Store each event
-                    return eventDataList.ToArray(); // Convert list to array
-                }
-            }
-            return eventDataList.ToArray(); // Should change to eventDataList.ToArray();
-        }
-    
-        public byte[] EventSerializer(IEvent inputEvent)
-        {
-            using (MemoryStream ms = new MemoryStream())
-            using (BinaryWriter writer = new BinaryWriter(ms))
-            {
-                // Event Type (1 byte)
-                byte eventType = GetEventType(inputEvent);
-                writer.Write(eventType);
-                
-                switch (inputEvent)
-                {
-                    case DisconnectEvent disconnectEvent:
-                        writer.Write((byte)disconnectEvent.Reason);
-                        break;
-
-                    case MouseMovedEvent mouseMoveEvent:
-                        writer.Write(mouseMoveEvent.Coordinates.X); 
-                        writer.Write(mouseMoveEvent.Coordinates.Y);
-                        break;
-
-                    case MouseButtonPressedEvent mousePressedEvent:
-                        writer.Write((byte)mousePressedEvent.Button);
-                        writer.Write(mousePressedEvent.Coordinates.X); 
-                        writer.Write(mousePressedEvent.Coordinates.Y);
-                        break;
-                    case MouseButtonReleasedEvent mouseReleasedEvent:
-                        writer.Write((byte)mouseReleasedEvent.Button);
-                        writer.Write(mouseReleasedEvent.Coordinates.X);
-                        writer.Write(mouseReleasedEvent.Coordinates.Y);
-                        break;
-
-                    case MouseScrolledEvent mouseScrollEvent:
-                        writer.Write(mouseScrollEvent.ScrollAmount);
-                        break;
-
-                    case KeyPressedEvent keyEvent:
-                        writer.Write((int)keyEvent.Key);
-                        break;
-
-                    case KeyReleasedEvent keyReleasedEvent:
-                        writer.Write((int)keyReleasedEvent.Key);
-                        break;
-                    case ClipboardEvent clipboardEvent:
-                        writer.Write((byte)clipboardEvent.Formats);
-                        if (clipboardEvent.Formats != ClipboardFormats.FileDropList)
-                        {
-                            writer.Write(clipboardEvent.ExtractFormat(clipboardEvent.Formats));
-                        }
-                        break;
-                }
-
-                return ms.ToArray();
-            }
-        }
-
-        /*
-         
-           foreach (var chunk in chunks) // For debugging 
-                                {
-                                    Logger.LogHex(chunk, $"Chunk #{count}\n\n");
-                                    count++;
-                                }
-         
-         */
-
-        public enum EventType : byte
-        {
-            Disconnect = 0,
-            MouseMove = 1,
-            MouseButtonPressed = 2,
-            MouseButtonReleased = 3,
-            MouseScrolled = 4,
-            KeyPressed = 5,
-            KeyReleased = 6,
-            Clipboard = 7
-        }
-
-        private byte GetEventType(IEvent inputEvent)
-        {
-            switch (inputEvent)
-            {
-                case DisconnectEvent disconnectEvent:
-                    return (byte)EventType.Disconnect;
-                case MouseMovedEvent mouseMovedEvent:
-                    return (byte)EventType.MouseMove;
-                case MouseButtonPressedEvent mouseButtonPressedEvent:
-                    return (byte)EventType.MouseButtonPressed;
-                case MouseButtonReleasedEvent mouseButtonReleasedEvent:
-                    return (byte)EventType.MouseButtonReleased;
-                case MouseScrolledEvent mouseScrolledEvent:
-                    return (byte)EventType.MouseScrolled;
-                case KeyPressedEvent keyEvent:
-                    return (byte)EventType.KeyPressed;
-                case KeyReleasedEvent keyReleasedEvent:
-                    return (byte)EventType.KeyReleased;
-                case ClipboardEvent clipboardEvent:
-                    return (byte)EventType.Clipboard;
-                default: return 0;
-            }
-        }
-    }
 }

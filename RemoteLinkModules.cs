@@ -12,9 +12,16 @@ namespace RemoteLink
     public class Viewport
     {
         public PictureBox PictureBox { get; private set; }
+
+        public static int width;
+        public static int height;
+
+      
         public Viewport(PictureBox pictureBox)
         {
             PictureBox = pictureBox;
+            width = pictureBox.Width;
+            height = pictureBox.Height;
         }
 
         public void ContextCurrent()

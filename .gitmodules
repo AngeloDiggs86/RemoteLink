@@ -1,0 +1,3 @@
+[submodule "FileTransferP2P"]
+	path = FileTransferP2P
+	url = https://github.com/crossdeck/file-transfer-p2p.git

@@ -209,7 +209,7 @@ namespace RemoteLink
         // ========================= EVENT HANDLING ========================= //
         private void Viewport_MouseMove(object sender, MouseEventArgs e)
         {
-            byte[] mouseMoveData = EventProcessor.Instance.EventSerializer(new MouseMovedEvent(e.Location));
+            byte[] mouseMoveData = EventHelpers.EventSerializer(new MouseMovedEvent(e.Location));
             RLNetwork.Send(mouseMoveData);
         }
 
@@ -285,11 +285,11 @@ namespace RemoteLink
                     Image clipboardImage = ClipboardMonitor.GetImage();
                     EventQueue.Instance.EnqueueInput(new ClipboardEvent(clipboardImage)); 
                 }
-                else if (ClipboardMonitor.ContainsFileDropList()) // Fails when large file structures are copied
+                else if (ClipboardMonitor.ContainsFileDropList())
                 {
-                    List<string> clipboardFileDropList = ClipboardMonitor.GetFileDropList();
-                    FileHandler.FileStreamRoutine(new ClipboardEvent(clipboardFileDropList));
-                    //EventQueue.Instance.EnqueueInput(new ClipboardEvent(clipboardFileDropList));
+                    var files = Clipboard.GetFileDropList().Cast<string>().ToList();
+                    var clipboardEvent = new ClipboardEvent(files);
+                    EventQueue.Instance.EnqueueInput(clipboardEvent);
                 }
             }
             base.WndProc(ref m);
